@@ -16,9 +16,9 @@ public sealed class OpenSubtitlesOpenApiHttpClient : IOpenSubtitlesOpenApiHttpCl
 {
     private readonly IHttpClientCache _httpClientCache;
     private readonly IConfiguration _config;
-    private readonly string _clientId = $"{nameof(OpenSubtitlesOpenApiHttpClient)}:{Guid.NewGuid():N}";
+    private readonly string _clientId = CreateCacheKey();
 
-    private const string _prodBaseUrl = "https://api.opensubtitles.com/api/v1/";
+    private static readonly Uri _prodBaseAddress = new("https://api.opensubtitles.com/api/v1/");
 
     public OpenSubtitlesOpenApiHttpClient(IHttpClientCache httpClientCache, IConfiguration config)
     {
@@ -28,13 +28,12 @@ public sealed class OpenSubtitlesOpenApiHttpClient : IOpenSubtitlesOpenApiHttpCl
 
     public ValueTask<HttpClient> Get(CancellationToken cancellationToken = default)
     {
-        return _httpClientCache.Get(_clientId, (config: _config, baseUrl: _config["OpenSubtitles:ClientBaseUrl"] ?? _prodBaseUrl), static state =>
+        return _httpClientCache.Get(_clientId, _config, static config =>
         {
-            var apiKey = state.config.GetStringStrict("OpenSubtitles:ApiKey");
-            string apiKeyHeaderName = state.config["OpenSubtitles:ApiKeyHeaderName"] ?? "Api-Key";
-            string? token = state.config["OpenSubtitles:Token"];
-            string authHeaderName = state.config["OpenSubtitles:AuthHeaderName"] ?? "Authorization";
-            string authHeaderValueTemplate = state.config["OpenSubtitles:AuthHeaderValueTemplate"] ?? "Bearer {token}";
+            string? baseUrl = config["OpenSubtitles:ClientBaseUrl"];
+            var apiKey = config.GetStringStrict("OpenSubtitles:ApiKey");
+            string apiKeyHeaderName = config["OpenSubtitles:ApiKeyHeaderName"] ?? "Api-Key";
+            string? token = config["OpenSubtitles:Token"];
 
             var headers = new Dictionary<string, string>
             {
@@ -42,14 +41,25 @@ public sealed class OpenSubtitlesOpenApiHttpClient : IOpenSubtitlesOpenApiHttpCl
             };
 
             if (!string.IsNullOrWhiteSpace(token))
-                headers.Add(authHeaderName, authHeaderValueTemplate.Replace("{token}", token, StringComparison.Ordinal));
+            {
+                string authHeaderName = config["OpenSubtitles:AuthHeaderName"] ?? "Authorization";
+                string? template = config["OpenSubtitles:AuthHeaderValueTemplate"];
+                headers.Add(authHeaderName, template is null ? "Bearer " + token : template.Replace("{token}", token, StringComparison.Ordinal));
+            }
 
             return new HttpClientOptions
             {
-                BaseAddress = new Uri(state.baseUrl),
+                BaseAddress = baseUrl is null ? _prodBaseAddress : new Uri(baseUrl),
                 DefaultRequestHeaders = headers
             };
         }, cancellationToken);
+    }
+
+    private static string CreateCacheKey()
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        Guid.NewGuid().TryWriteBytes(bytes);
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
     }
 
     public void Dispose()
